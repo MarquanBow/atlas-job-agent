@@ -1,0 +1,71 @@
+{
+  "_comment": "board_token = the slug in boards.greenhouse.io/<token> or jobs.lever.co/<token>. Set enabled=false to pause a board without deleting it.",
+  "greenhouse": [
+    { "name": "Stripe", "board_token": "stripe" },
+    { "name": "Airbnb", "board_token": "airbnb" },
+    { "name": "Discord", "board_token": "discord" },
+    { "name": "Figma", "board_token": "figma" },
+    { "name": "Databricks", "board_token": "databricks" },
+    { "name": "Robinhood", "board_token": "robinhood" },
+    { "name": "GitLab", "board_token": "gitlab" },
+    { "name": "Cloudflare", "board_token": "cloudflare" },
+    { "name": "Duolingo", "board_token": "duolingo" },
+    { "name": "Reddit", "board_token": "reddit" },
+    { "name": "Coinbase", "board_token": "coinbase" },
+    { "name": "Dropbox", "board_token": "dropbox" },
+    { "name": "Asana", "board_token": "asana" },
+    { "name": "Instacart", "board_token": "instacart" },
+    { "name": "Brex", "board_token": "brex" },
+    { "name": "Vercel", "board_token": "vercel" },
+    { "name": "Twilio", "board_token": "twilio" },
+    { "name": "MongoDB", "board_token": "mongodb" },
+    { "name": "Datadog", "board_token": "datadog" },
+    { "name": "Affirm", "board_token": "affirm" },
+    { "name": "Pinterest", "board_token": "pinterest" },
+    { "name": "Toast", "board_token": "toast" }
+  ],
+  "lever": [
+    { "name": "Palantir", "board_token": "palantir" },
+    { "name": "Wealthfront", "board_token": "wealthfront" },
+    { "name": "Zoox", "board_token": "zoox" }
+  ],
+  "adzuna": {
+    "enabled": true,
+    "max_pages": 2,
+    "results_per_page": 50,
+    "queries": [
+      { "what": "software engineer", "where": "Charlotte, NC", "distance_km": 40 },
+      { "what": "react developer", "where": "Charlotte, NC", "distance_km": 40 },
+      { "what": "full stack engineer remote" },
+      { "what": "frontend engineer react remote" },
+      { "what": "python backend engineer remote" }
+    ]
+  },
+  "prefilters": {
+    "_comment": "Cheap keyword gates applied BEFORE the LLM to save cost. Matching is case-insensitive on whole words. Empty lists disable a gate.",
+    "title_include_any": [
+      "engineer", "developer", "software", "frontend", "front-end", "front end",
+      "backend", "back-end", "back end", "full stack", "full-stack", "fullstack",
+      "react", "web", "programmer"
+    ],
+    "title_exclude_any": [
+      "principal", "staff", "director", "vice president", "vp", "head of",
+      "manager", "intern", "internship", "sales engineer", "solutions engineer",
+      "support engineer", "hardware", "mechanical", "electrical", "firmware"
+    ],
+    "_location_comment": "Location gate: an allow term keeps the job; otherwise a block term drops it; otherwise only 'remote' keeps it.",
+    "location_allow_any": [
+      "anywhere", "united states", "usa", "us", "u.s.", "north america",
+      "charlotte", "north carolina", "nc"
+    ],
+    "location_block_any": [
+      "canada", "toronto", "vancouver", "montreal", "uk", "united kingdom", "england", "london",
+      "ireland", "dublin", "germany", "berlin", "munich", "france", "paris", "spain", "madrid",
+      "barcelona", "portugal", "lisbon", "netherlands", "amsterdam", "poland", "warsaw", "sweden",
+      "stockholm", "switzerland", "zurich", "israel", "tel aviv", "india", "bangalore", "bengaluru",
+      "hyderabad", "singapore", "japan", "tokyo", "korea", "seoul", "australia", "sydney",
+      "melbourne", "brazil", "sao paulo", "mexico", "argentina", "colombia", "philippines",
+      "europe", "emea", "apac", "latam"
+    ]
+  }
+}

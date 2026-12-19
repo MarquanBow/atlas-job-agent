@@ -1,0 +1,25 @@
+# --- Core ---
+python-dotenv>=1.0.1
+pydantic>=2.9,<3
+tenacity>=9.0
+
+# --- Data ---
+SQLAlchemy>=2.0.36,<2.1
+psycopg[binary]>=3.2.3
+
+# --- Ingestion ---
+httpx>=0.28,<0.29
+
+# --- LLM providers (pick one via LLM_PROVIDER) ---
+google-genai>=1.0
+openai>=1.60
+
+# --- Google Sheets ---
+gspread>=6.1,<7
+google-auth>=2.36
+
+# --- Phase 2: Discord ---
+discord.py>=2.4,<3
+
+# --- Phase 3: Autofill (MUST match the Docker base image tag) ---
+playwright==1.49.0

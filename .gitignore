@@ -1,0 +1,28 @@
+# Secrets
+.env
+.env.*
+!.env.example
+*service-account*.json
+*credentials*.json
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local data
+*.db
+*.sqlite3
+data/resumes/*
+!data/resumes/.gitkeep
+data/screenshots/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

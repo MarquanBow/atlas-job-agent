@@ -1,0 +1,50 @@
+{
+  "name": "Marquan Bowman",
+  "first_name": "Marquan",
+  "last_name": "Bowman",
+  "contact": {
+    "email": "your.email@example.com",
+    "phone": "+1-555-555-0100",
+    "linkedin": "https://www.linkedin.com/in/your-handle",
+    "github": "https://github.com/your-handle",
+    "portfolio": "https://your-portfolio.example.com"
+  },
+  "location": {
+    "city": "Charlotte",
+    "state": "NC",
+    "country": "United States",
+    "display": "Charlotte, NC"
+  },
+  "work_preferences": [
+    "Remote",
+    "Hybrid (Charlotte, NC)",
+    "On-site (Charlotte, NC)"
+  ],
+  "target_roles": [
+    "Full Stack Software Engineer",
+    "Frontend Engineer (React / Next.js / Angular)",
+    "Backend Engineer (Python / Node.js / PostgreSQL)"
+  ],
+  "core_skills": [
+    "React",
+    "Next.js",
+    "Angular",
+    "React Native",
+    "TypeScript",
+    "JavaScript",
+    "Python",
+    "SQLAlchemy",
+    "PostgreSQL",
+    "Node.js",
+    "FastAPI",
+    "HTML/CSS"
+  ],
+  "experience_years": 4,
+  "education": "B.S. in Computer Science",
+  "dealbreakers": [
+    "Unpaid",
+    "Security Clearance Required",
+    "Relocation Only Outside NC"
+  ],
+  "resume_path": "data/resumes/resume.pdf"
+}

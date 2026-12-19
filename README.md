@@ -1,0 +1,106 @@
+# A.T.L.A.S. — Automated Talent Locator & Application System
+
+A daily AI job-hunting agent: pulls jobs posted in the last 24h from Greenhouse, Lever
+and Adzuna, scores them against your profile with an LLM, tracks matches in Google Sheets,
+and (Phase 2/3) lets you triage them from Discord and pre-fill applications with Playwright.
+**It never clicks Submit.**
+
+```
+ingest (Greenhouse / Lever / Adzuna, 24h UTC cutoff)
+   -> dedup (Postgres unique key + 30-day content fingerprint)
+   -> prefilter (title / location / hard dealbreaker keywords — free)
+   -> LLM score 0-100 (structured JSON) -> keep >= FIT_SCORE_THRESHOLD, no dealbreakers
+   -> Google Sheet (status: NEW)
+   -> notifier digest (Phase 2: Discord buttons -> PREPPING / SKIPPED / SUBMITTED)
+```
+
+## Status
+
+| Phase | Scope | State |
+|---|---|---|
+| 1 | config, DB, ingestion, LLM scorer, Sheets, `main_cron.py` | ✅ done |
+| 2 | Discord bot with persistent buttons | ⏳ next |
+| 3 | Playwright autofill + hard safety stop | ⏳ |
+
+## Local setup
+
+```powershell
+py -3.12 -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+copy .env.example .env      # then fill in at least GEMINI_API_KEY (or OPENAI_API_KEY + LLM_PROVIDER=openai)
+```
+
+Edit `config/candidate_profile.json` (replace the placeholder contact info) and
+`config/target_companies.json` (board tokens are the slug in `boards.greenhouse.io/<token>`
+or `jobs.lever.co/<token>`).
+
+## Dry-run testing (Phase 1)
+
+`--dry-run` uses a throwaway in-memory SQLite DB and writes nothing to Sheets or Discord.
+Run these in order. Each one needs a little more configured than the last:
+
+```powershell
+# 1. Ingestion only — needs NO keys at all. Lists fresh, deduped postings.
+python -m src.main_cron --dry-run --skip-scoring
+
+# 2. Widen the window when the 24h feed is thin (weekends):
+python -m src.main_cron --dry-run --skip-scoring --lookback-hours 72
+
+# 3. Full pipeline with real LLM scoring, capped to 5 calls, on two boards:
+python -m src.main_cron --dry-run --lookback-hours 168 --companies reddit,gitlab --limit 5
+
+# 4. Full dry run across all boards:
+python -m src.main_cron --dry-run --lookback-hours 72 --limit 20 -v
+```
+
+Matches print as a console digest; every scored job is logged as `MATCH`/`skip` with its score.
+
+### Testing against a real Postgres + Sheet
+
+```powershell
+# Local Postgres (Docker):
+docker run -d --name atlas-pg -e POSTGRES_USER=atlas -e POSTGRES_PASSWORD=atlas -e POSTGRES_DB=atlas -p 5432:5432 postgres:16
+
+# Dedup persists across runs; Sheets/Discord still skipped:
+python -m src.main_cron --dry-run --use-db --limit 5
+# Run it again: "Dedup: N postings in, 0 new" proves dedup works.
+
+# Real run (writes to the Sheet):
+python -m src.main_cron --limit 5
+```
+
+**Google Sheets setup:** create a service account in Google Cloud, enable the *Google Sheets API*
+and *Google Drive API*, download its JSON key, and **share your sheet with the service account's
+`client_email`** as Editor. Set `GOOGLE_SERVICE_ACCOUNT_JSON` to the raw JSON, its base64, or the key file path.
+The `Jobs` tab and header row are created automatically.
+
+## CLI flags
+
+| Flag | Effect |
+|---|---|
+| `--dry-run` | In-memory DB, no Sheets/Discord writes, console digest |
+| `--use-db` | With `--dry-run`, use `DATABASE_URL` instead |
+| `--skip-scoring` | Stop after ingest + dedup (no LLM key needed) |
+| `--limit N` | Cap LLM calls this run (default `MAX_JOBS_TO_SCORE`) |
+| `--companies a,b` | Only these board tokens (disables Adzuna) |
+| `--lookback-hours H` | Override the 24h window |
+| `--no-adzuna` | Skip Adzuna |
+| `-v` | Debug logging |
+
+Exit codes: `0` ok (individual board failures are logged, not fatal), `1` config error, `2` all sources failed / crash.
+
+## Reliability notes
+
+- Each board is fetched independently with retries (429/5xx/network, exponential backoff). A 404 board
+  is reported as a config problem and skipped.
+- LLM calls are throttled (`LLM_REQUEST_INTERVAL_SECONDS`) and retried. After 5 consecutive failures
+  (bad key, quota) scoring stops for the run. Unscored jobs stay `PENDING_SCORE` and retry next run (max 3 attempts).
+- Sheet writes use `RAW` input (no formula injection) and are idempotent by job UUID. A failed sync is retried next run.
+
+## Deploying on Railway
+
+1. Create a project and add the **Postgres** plugin (it injects `DATABASE_URL`).
+2. Create a service from this repo (it builds from the `Dockerfile`) and set the variables from `.env.example`.
+3. **Cron service:** start command `python -m src.main_cron`, cron schedule e.g. `0 12 * * *` (12:00 UTC daily).
+4. **Bot service (Phase 2):** a second service on the same image with start command `python -m src.notifier.discord_bot`, always on.
