@@ -159,7 +159,7 @@ class Settings:
             gemini_model=_str("GEMINI_MODEL", "gemini-3.5-flash-lite"),  # type: ignore[arg-type]
             openai_api_key=_str("OPENAI_API_KEY"),
             openai_model=_str("OPENAI_MODEL", "gpt-4o-mini"),  # type: ignore[arg-type]
-            llm_request_interval_seconds=_float("LLM_REQUEST_INTERVAL_SECONDS", 1.0),
+            llm_request_interval_seconds=_float("LLM_REQUEST_INTERVAL_SECONDS", 4.5),
             llm_timeout_seconds=_float("LLM_TIMEOUT_SECONDS", 60.0),
             max_jobs_to_score=_int("MAX_JOBS_TO_SCORE", 150),
             fit_score_threshold=threshold,

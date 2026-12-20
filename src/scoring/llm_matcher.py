@@ -52,8 +52,9 @@ class LLMAssessment(BaseModel):
     skill_requirements: list[SkillRequirement] = Field(
         description="Every distinct technical skill, language, framework or tool the listing asks for (max 15)."
     )
-    seniority_fit: Literal["under", "match", "over"] = Field(
-        description="'under' if the role needs much more experience, 'over' if it's far too junior."
+    min_years_required: int | None = Field(
+        description="Minimum years of professional experience the listing REQUIRES (lower bound of a range; "
+        "'5+ years' => 5). Null if not stated or only listed as preferred."
     )
     work_arrangement_ok: bool = Field(
         description="True if remote, or hybrid/on-site in the Charlotte, NC area."
@@ -78,7 +79,8 @@ class FitResult(BaseModel):
     matched_skills: list[str]
     missing_skills: list[str]
     skill_requirements: list[SkillRequirement]
-    seniority_fit: Literal["under", "match", "over"]
+    min_years_required: int | None
+    seniority_fit: Literal["under", "match", "unstated"]  # from years only, never from the title
     work_arrangement_ok: bool
     summary: str
 
@@ -90,16 +92,23 @@ class FitResult(BaseModel):
 
 PREFERRED_SKILL_WEIGHT = 0.5  # a nice-to-have counts half as much as a requirement
 MIN_SKILLS_FOR_COVERAGE = 3  # below this, one skill swings coverage 0<->100%; trust the LLM alone
+OVER_EXPERIENCE_CAP = 60  # max score when the listing requires more years than the candidate has
 
 
-def combine_scores(assessment: LLMAssessment, coverage_weight: float) -> FitResult:
-    """Blend the LLM's holistic score with skill coverage.
+def combine_scores(
+    assessment: LLMAssessment, coverage_weight: float, candidate_years: float | None = None
+) -> FitResult:
+    """Blend the LLM's holistic score with skill coverage, then apply the years rule.
 
     coverage = weighted share of listed skills the candidate has, where required skills
     count 1 and nice-to-haves count PREFERRED_SKILL_WEIGHT. final = (1-w)*llm + w*coverage*100.
     Listings naming fewer than MIN_SKILLS_FOR_COVERAGE skills use the LLM score alone.
-    Coverage can lower a score but can't lift a job past a location or seniority
-    problem: in those cases the final score never exceeds the LLM's own score.
+
+    Seniority comes only from the listing's minimum required years, never its title
+    ("Senior", "III", "Lead"): requiring more than `candidate_years` caps the score at
+    OVER_EXPERIENCE_CAP; requiring that many or fewer (or not saying) carries no penalty.
+    Coverage can't lift a job past a location problem: the final score then never
+    exceeds the LLM's own score.
     """
     reqs = assessment.skill_requirements
     required = [r for r in reqs if r.required]
@@ -114,8 +123,17 @@ def combine_scores(assessment: LLMAssessment, coverage_weight: float) -> FitResu
         final = float(assessment.score)
     else:
         final = (1 - coverage_weight) * assessment.score + coverage_weight * coverage * 100
-    if not assessment.work_arrangement_ok or assessment.seniority_fit == "under":
+    if not assessment.work_arrangement_ok:
         final = min(final, assessment.score)
+
+    min_years = assessment.min_years_required
+    if min_years is None or candidate_years is None:
+        seniority: Literal["under", "match", "unstated"] = "unstated"
+    elif min_years > candidate_years:
+        seniority = "under"
+        final = min(final, OVER_EXPERIENCE_CAP)
+    else:
+        seniority = "match"
 
     # Required gaps first, then nice-to-haves.
     missing = [r.skill for r in sorted(reqs, key=lambda r: not r.required) if not r.candidate_has]
@@ -129,7 +147,8 @@ def combine_scores(assessment: LLMAssessment, coverage_weight: float) -> FitResu
         matched_skills=[r.skill for r in reqs if r.candidate_has],
         missing_skills=missing,
         skill_requirements=reqs,
-        seniority_fit=assessment.seniority_fit,
+        min_years_required=min_years,
+        seniority_fit=seniority,
         work_arrangement_ok=assessment.work_arrangement_ok,
         summary=assessment.summary,
     )
@@ -140,16 +159,19 @@ You are a precise technical recruiter scoring how well a job posting fits ONE ca
 Return only the JSON object requested. Be strict and evidence-based; never invent requirements.
 
 Scoring rubric (0-100):
-- 90-100: Target role, strong stack overlap, seniority matches, work arrangement OK.
-- 70-89: Solid fit with minor gaps (one secondary skill missing, slightly senior).
-- 50-69: Partial fit (adjacent role, significant stack mismatch, or notable seniority gap).
-- 0-49: Poor fit (different discipline, wrong stack, far too senior/junior, location impossible).
+- 90-100: Target role, strong stack overlap, work arrangement OK.
+- 70-89: Solid fit with minor gaps (one secondary skill missing).
+- 50-69: Partial fit (adjacent role or significant stack mismatch).
+- 0-49: Poor fit (different discipline, wrong stack, location impossible).
 
 Rules:
 - Work arrangement: fully remote within the US is OK. Hybrid or on-site is OK ONLY in/near Charlotte, NC.
   Hybrid/on-site elsewhere with no remote option => work_arrangement_ok=false and score <= 40.
-- Seniority: the candidate has the stated years of experience. Roles demanding 7+ years, Staff,
-  or Principal level => seniority_fit="under" and cap the score at 60.
+- Seniority: do NOT factor seniority or years of experience into the score, and ignore title words
+  like "Senior", "Lead", "II", "III". Just extract min_years_required: the minimum years of professional
+  experience the listing requires (lower bound of a range: "3-7 years" => 3; "5+ years" => 5). If several
+  are given, use the overall software/engineering experience requirement. Use null if no years are
+  stated or they appear only under preferred/nice-to-have. The system applies the years rule itself.
 - Dealbreakers: list one ONLY when the posting text explicitly supports it. Examples:
   "Security Clearance Required" => requires an active/obtainable clearance (Secret, TS/SCI, polygraph).
   "Unpaid" => volunteer/unpaid/equity-only roles.
@@ -169,7 +191,7 @@ def _build_user_prompt(profile: dict[str, Any], job: dict[str, Any]) -> str:
     candidate = {
         k: profile.get(k)
         for k in ("name", "location", "work_preferences", "target_roles", "core_skills",
-                  "experience_years", "education", "dealbreakers")
+                  "education", "dealbreakers")  # experience_years is applied in code, not by the LLM
     }
     description = (job.get("description") or "")[:MAX_DESCRIPTION_CHARS]
     return (
@@ -337,4 +359,6 @@ class LLMMatcher:
             self._throttle()
             return call(prompt)
 
-        return combine_scores(_attempt(), self.settings.skill_coverage_weight)
+        return combine_scores(
+            _attempt(), self.settings.skill_coverage_weight, self.profile.get("experience_years")
+        )
