@@ -28,6 +28,7 @@ from src.db import JobStatus
 from src.ingestion import collect_postings
 from src.notifier import JobDigestItem, get_notifier
 from src.scoring import LLMMatcher
+from src.status import transition
 
 log = logging.getLogger("atlas.cron")
 
@@ -47,6 +48,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="Comma-separated board tokens/names to scan (disables Adzuna). e.g. stripe,vercel")
     p.add_argument("--lookback-hours", type=int, default=None, help="Override LOOKBACK_HOURS for this run.")
     p.add_argument("--no-adzuna", action="store_true", help="Skip Adzuna even if configured.")
+    p.add_argument("--skip-sheets", action="store_true",
+                   help="Real run without Google Sheets (e.g. to test Discord before Sheets is set up).")
     p.add_argument("-v", "--verbose", action="store_true", help="DEBUG logging.")
     return p.parse_args(argv)
 
@@ -63,7 +66,7 @@ def run(args: argparse.Namespace) -> int:
     if not args.skip_scoring:
         features.append("llm")
     if not args.dry_run:
-        features += ["db", "sheets"]
+        features += ["db"] if args.skip_sheets else ["db", "sheets"]
     elif args.use_db:
         features.append("db")
     settings.validate(*features)
@@ -149,8 +152,9 @@ def run(args: argparse.Namespace) -> int:
     # ---- 4. sheet --------------------------------------------------------
     with db.session_scope() as s:
         unsynced = db.get_unsynced_matches(s)
-    if args.dry_run:
-        log.info("DRY RUN: would append %d row(s) to Google Sheets", len(unsynced))
+    if args.dry_run or args.skip_sheets:
+        log.info("%s: not appending %d row(s) to Google Sheets",
+                 "DRY RUN" if args.dry_run else "--skip-sheets", len(unsynced))
     elif unsynced:
         try:
             from src.sheets import SheetsTracker
@@ -173,17 +177,12 @@ def run(args: argparse.Namespace) -> int:
         delivered = {}
 
     if notifier.is_live and not args.dry_run:
-        sheets = None
         for job_id, message_id in delivered.items():
-            db.update_status(job_id, JobStatus.SENT, discord_message_id=message_id)
             try:
-                if sheets is None:
-                    from src.sheets import SheetsTracker
-
-                    sheets = SheetsTracker(settings)
-                sheets.update_status(job_id, JobStatus.SENT)
+                transition(settings, job_id, JobStatus.SENT, sync_sheet=not args.skip_sheets,
+                           discord_message_id=message_id)
             except Exception:
-                log.exception("Sheets status sync failed for %s", job_id)
+                log.exception("Couldn't mark %s as SENT", job_id)
 
     log.info(
         "Done in %.1fs: %d fresh postings, %d new, %d matched, %d source error(s)",

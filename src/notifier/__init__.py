@@ -118,6 +118,9 @@ class ConsoleNotifier(Notifier):
 def get_notifier(settings: Settings, *, dry_run: bool = False) -> Notifier:
     if dry_run:
         return ConsoleNotifier()
-    # Phase 2: return DiscordNotifier(settings) when DISCORD_* is configured.
-    log.warning("No live notifier configured yet (Phase 2); falling back to console output")
+    if settings.discord_bot_token and settings.discord_channel_id:
+        from .discord_notifier import DiscordNotifier
+
+        return DiscordNotifier(settings, max_jobs=settings.digest_max_jobs)
+    log.warning("DISCORD_BOT_TOKEN / DISCORD_CHANNEL_ID not set; printing the digest to the console")
     return ConsoleNotifier()

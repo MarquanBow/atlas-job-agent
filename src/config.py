@@ -119,6 +119,8 @@ class Settings:
 
     discord_bot_token: str | None
     discord_channel_id: int | None
+    discord_allowed_user_ids: frozenset[int]
+    digest_max_jobs: int
 
     playwright_headless: bool
     resume_path: Path
@@ -144,6 +146,12 @@ class Settings:
             channel_id = int(channel_raw) if channel_raw else None
         except ValueError as exc:
             raise ConfigError("DISCORD_CHANNEL_ID must be a numeric channel ID") from exc
+        try:
+            allowed_users = frozenset(
+                int(u) for u in (_str("DISCORD_ALLOWED_USER_IDS", "") or "").replace(" ", "").split(",") if u
+            )
+        except ValueError as exc:
+            raise ConfigError("DISCORD_ALLOWED_USER_IDS must be comma-separated numeric user IDs") from exc
 
         threshold = _int("FIT_SCORE_THRESHOLD", 70)
         if not 0 <= threshold <= 100:
@@ -173,6 +181,8 @@ class Settings:
             google_sheet_tab=_str("GOOGLE_SHEET_TAB", "Jobs"),  # type: ignore[arg-type]
             discord_bot_token=_str("DISCORD_BOT_TOKEN"),
             discord_channel_id=channel_id,
+            discord_allowed_user_ids=allowed_users,
+            digest_max_jobs=_int("DIGEST_MAX_JOBS", 20),
             playwright_headless=_bool("PLAYWRIGHT_HEADLESS", True),
             resume_path=_path("RESUME_PATH", "data/resumes/resume.pdf"),
             screenshot_dir=_path("SCREENSHOT_DIR", "data/screenshots"),
