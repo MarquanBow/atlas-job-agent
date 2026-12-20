@@ -3,7 +3,7 @@
 A daily AI job-hunting agent: pulls jobs posted in the last 24h from Greenhouse, Lever
 and Adzuna, scores them against your profile with an LLM, tracks matches in Google Sheets,
 and posts a Discord digest every day at noon (Eastern) where you triage each job with buttons.
-Phase 3 will pre-fill applications with Playwright.
+**Prep Application** pre-fills the form with Playwright and stops before submit.
 **It never clicks Submit.**
 
 ```
@@ -21,7 +21,7 @@ ingest (Greenhouse / Lever / Adzuna, jobs posted since noon yesterday)
 |---|---|---|
 | 1 | config, DB, ingestion, LLM scorer, Sheets, `main_cron.py` | ✅ done |
 | 2 | Discord bot with persistent buttons, noon schedule | ✅ done |
-| 3 | Playwright autofill + hard safety stop | ⏳ next |
+| 3 | Playwright autofill + hard safety stop | ✅ done |
 
 ## Local setup
 
@@ -103,6 +103,28 @@ Exit codes: `0` ok (individual board failures are logged, not fatal), `1` config
   (bad key, quota) scoring stops for the run. Unscored jobs stay `PENDING_SCORE` and retry next run (max 3 attempts).
 - Sheet writes use `RAW` input (no formula injection) and are idempotent by job UUID. A failed sync is retried next run.
 
+## Autofill
+
+Pressing **Prep Application** opens the Greenhouse or Lever form, attaches your resume, fills in your
+contact details, drafts open-ended answers from your resume, and **stops before submit**. You get a
+screenshot, the drafts as text, and a list of required questions left for you.
+
+- **It cannot submit.** `src/autofill/guard.py` blocks it three ways: no code clicks buttons, an in-page
+  lock blocks submission, and the network layer allows only resume uploads. `tests/` proves it.
+- **`PLAYWRIGHT_HEADLESS=false` (on your PC)** leaves the filled window open for you to finish and submit.
+  **`true`** closes the browser, so the filled form is lost and you apply using the screenshot and drafts.
+- **Attaching the resume uploads it** to the company's ATS as soon as you press Prep, before you submit.
+- **Legal, demographic, salary and consent questions are never guessed.** Set `application_answers` in your
+  profile to `true`/`false` to have work authorization, sponsorship and over-18 filled in; `null` leaves them.
+- **Privacy:** results go to the Discord channel only if `@everyone` can't read it, otherwise by DM. Your
+  resume text is sent to the LLM with email, phone and links removed.
+
+```powershell
+python -m playwright install chromium                                      # once
+python -m src.autofill.playwright_runner greenhouse <board> <job id>       # try one form, no Discord
+pip install pytest; python -m pytest tests                                 # safety tests
+```
+
 ## Deploying on Railway
 
 1. Create a project and add the **Postgres** plugin (it injects `DATABASE_URL`).
@@ -115,6 +137,8 @@ Exit codes: `0` ok (individual board failures are logged, not fatal), `1` config
    The run covers jobs posted since noon the day before, and always posts a digest (even "no matches").
 4. **Bot service:** a second service on the same image with start command `python -m src.notifier.discord_bot`,
    always on (it handles the buttons). Set `DISCORD_ALLOWED_USER_IDS` to your Discord user ID.
+   The resume isn't in git: attach a volume, upload the PDF to it and point `RESUME_PATH` there. Without it,
+   autofill still runs but can't attach a resume or draft answers.
 
 ## Discord
 

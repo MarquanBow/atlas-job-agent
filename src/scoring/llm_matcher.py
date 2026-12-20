@@ -14,14 +14,12 @@ from __future__ import annotations
 import json
 import logging
 import re
-import threading
-import time
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
-from tenacity import before_sleep_log, retry, stop_after_attempt, wait_exponential_jitter
 
 from src.config import Settings
+from src.llm import StructuredLLM
 
 log = logging.getLogger(__name__)
 
@@ -242,9 +240,7 @@ class LLMMatcher:
         self._location_allow = _compile_words(prefilters.get("location_allow_any", []))
         self._location_block = _compile_words(prefilters.get("location_block_any", []))
         self._remote = _compile_words(["remote"])
-        self._lock = threading.Lock()
-        self._last_call = 0.0
-        self._client: Any = None
+        self._llm = StructuredLLM(settings)
 
     # ------------------------------------------------------------------ prefilter
 
@@ -280,85 +276,12 @@ class LLMMatcher:
 
     # ------------------------------------------------------------------ LLM
 
-    def _throttle(self) -> None:
-        with self._lock:
-            wait = self.settings.llm_request_interval_seconds - (time.monotonic() - self._last_call)
-            if wait > 0:
-                time.sleep(wait)
-            self._last_call = time.monotonic()
-
-    def _get_client(self) -> Any:
-        if self._client is None:
-            if self.settings.llm_provider == "gemini":
-                from google import genai
-                from google.genai import types
-
-                self._client = genai.Client(
-                    api_key=self.settings.gemini_api_key,
-                    http_options=types.HttpOptions(timeout=int(self.settings.llm_timeout_seconds * 1000)),
-                )
-            else:
-                from openai import OpenAI
-
-                self._client = OpenAI(
-                    api_key=self.settings.openai_api_key,
-                    max_retries=0,
-                    timeout=self.settings.llm_timeout_seconds,
-                )
-        return self._client
-
-    def _call_gemini(self, prompt: str) -> LLMAssessment:
-        from google.genai import types
-
-        resp = self._get_client().models.generate_content(
-            model=self.settings.gemini_model,
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                system_instruction=SYSTEM_PROMPT,
-                response_mime_type="application/json",
-                response_schema=LLMAssessment,
-                temperature=0.2,
-            ),
-        )
-        if isinstance(resp.parsed, LLMAssessment):
-            return resp.parsed
-        if not resp.text:
-            raise ValueError(f"Empty Gemini response (finish reason: {resp.candidates and resp.candidates[0].finish_reason})")
-        return LLMAssessment.model_validate_json(resp.text)
-
-    def _call_openai(self, prompt: str) -> LLMAssessment:
-        completion = self._get_client().chat.completions.parse(
-            model=self.settings.openai_model,
-            messages=[
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": prompt},
-            ],
-            response_format=LLMAssessment,
-            temperature=0.2,
-        )
-        message = completion.choices[0].message
-        if message.parsed is None:
-            raise ValueError(f"OpenAI returned no parsed output (refusal: {message.refusal!r})")
-        return message.parsed
-
     def score(self, job: dict[str, Any]) -> FitResult:
         """Score one job (dict with company/title/location/description...). Retries transient errors.
 
         Returns the LLM assessment blended with skill coverage (see `combine_scores`).
         """
-        prompt = _build_user_prompt(self.profile, job)
-        call = self._call_gemini if self.settings.llm_provider == "gemini" else self._call_openai
-
-        @retry(
-            reraise=True,
-            stop=stop_after_attempt(4),
-            wait=wait_exponential_jitter(initial=2, max=60),
-            before_sleep=before_sleep_log(log, logging.WARNING),
-        )
-        def _attempt() -> LLMAssessment:
-            self._throttle()
-            return call(prompt)
-
+        assessment = self._llm.generate(SYSTEM_PROMPT, _build_user_prompt(self.profile, job), LLMAssessment)
         return combine_scores(
-            _attempt(), self.settings.skill_coverage_weight, self.profile.get("experience_years")
+            assessment, self.settings.skill_coverage_weight, self.profile.get("experience_years")
         )

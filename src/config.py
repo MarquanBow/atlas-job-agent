@@ -281,6 +281,10 @@ def load_candidate_profile(settings: Settings) -> dict[str, Any]:
     for key in ("name", "core_skills", "target_roles", "dealbreakers"):
         if key not in profile:
             raise ConfigError(f"Candidate profile is missing required key {key!r}")
+    # Stray spaces from hand-editing would otherwise be typed into application forms.
+    profile["contact"] = {
+        k: v.strip() if isinstance(v, str) else v for k, v in (profile.get("contact") or {}).items()
+    }
     return profile
 
 

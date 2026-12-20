@@ -14,11 +14,14 @@ import re
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from src.db import JobStatus
 
 from . import JobDigestItem
+
+if TYPE_CHECKING:
+    from src.autofill.form import FillReport
 
 CUSTOM_ID_PREFIX = "atlas"
 CUSTOM_ID_RE = re.compile(r"atlas:(?P<action>prep|skip|submit):(?P<job_id>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})")
@@ -144,3 +147,38 @@ def build_digest_header(count: int, total_matches: int, since: datetime | None =
         "content": f"## 🎯 A.T.L.A.S. daily digest — {total_matches} new match{plural}{more}\n"
         f"{window}Use the buttons on each card. Nothing is ever submitted without you."
     }
+
+
+def build_autofill_embed(
+    title: str, company: str, form_url: str, report: FillReport, *, window_open: bool
+) -> dict[str, Any]:
+    if window_open:
+        next_step = "The filled form is open in a browser window on your PC. Finish it and submit it there."
+    else:
+        next_step = (
+            f"**[Open the application form]({form_url})** and use the screenshot to fill it in. "
+            "The form I filled was in a background browser, so it doesn't carry over."
+        )
+    fields: list[dict[str, Any]] = []
+    if report.needs_you:
+        lines = "\n".join(f"• {_truncate(q, 120)}" for q in report.needs_you)
+        fields.append({"name": f"✋ Needs you ({len(report.needs_you)})", "value": _truncate(lines, 1000), "inline": False})
+    if report.drafts:
+        lines = "\n".join(f"• {_truncate(q, 120)}" for q, _ in report.drafts)
+        fields.append({"name": f"✏️ Drafted, check the wording ({len(report.drafts)})",
+                       "value": _truncate(lines, 1000), "inline": False})
+    resume = "attached" if report.resume_attached else "**not attached**"
+    fields.append({"name": "Filled in", "value": f"{len(report.filled)} fields · resume {resume}", "inline": False})
+    return {
+        "title": _truncate(f"{title} @ {company}", 256),
+        "url": form_url,
+        "description": f"Not submitted. {next_step}\nThen press **Mark Submitted** on the job card.",
+        "color": STATUS_DISPLAY[JobStatus.AWAITING_SUBMIT][1],
+        "fields": fields,
+        "image": {"url": "attachment://application.jpg"},
+    }
+
+
+def build_drafts_text(drafts: list[tuple[str, str]]) -> str:
+    """Drafted answers as copy-pasteable text."""
+    return "\n\n".join(f"Q: {question}\n\n{answer}" for question, answer in drafts)

@@ -24,3 +24,4 @@ discord.py>=2.4,<3
 
 # --- Phase 3: Autofill (MUST match the Docker base image tag) ---
 playwright==1.49.0
+pypdf>=5.0  # resume text, used to ground drafted answers

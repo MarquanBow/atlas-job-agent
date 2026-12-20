@@ -336,6 +336,12 @@ def get_jobs_by_status(
     return list(session.scalars(stmt))
 
 
+def get_stuck_prepping() -> list[Job]:
+    """Jobs left in PREPPING, e.g. because the bot restarted in the middle of an autofill."""
+    with session_scope() as s:
+        return get_jobs_by_status(s, JobStatus.PREPPING)
+
+
 def get_job(job_id: uuid.UUID | str) -> Job | None:
     with session_scope() as s:
         return s.get(Job, uuid.UUID(str(job_id)))

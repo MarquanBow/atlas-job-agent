@@ -5,30 +5,32 @@
 Buttons are `DynamicItem`s matched by custom_id (`atlas:<action>:<job uuid>`), so
 they keep working after restarts and on cards posted by the cron's REST notifier.
 Each press runs `status.transition()` (DB + Sheet) and re-renders the card.
+"Prep Application" also runs the autofiller, which stops before submit; the
+screenshot and drafts go to the channel, or by DM if the whole server can read it.
 """
 
 from __future__ import annotations
 
 import asyncio
+import io
 import logging
 import re
 import sys
-from collections.abc import Awaitable, Callable
+from typing import Any
 
 import discord
 
 from src import db
+from src.autofill.form import FormUnavailable
+from src.autofill.playwright_runner import AutofillResult, AutofillRunner, UnsupportedSource
 from src.config import ConfigError, Settings, configure_logging
 from src.db import Job, JobStatus
 from src.status import InvalidTransition, JobNotFound, transition
 
 from . import JobDigestItem
-from .discord_ui import ACTIONS, CUSTOM_ID_RE, ENABLED_ACTIONS, build_embed, custom_id
+from .discord_ui import ACTIONS, CUSTOM_ID_RE, ENABLED_ACTIONS, build_autofill_embed, build_drafts_text, build_embed, custom_id
 
 log = logging.getLogger("atlas.bot")
-
-# Phase 3 plugs the Playwright runner in here: (bot, interaction, job) -> None
-AutofillHandler = Callable[["AtlasBot", discord.Interaction, Job], Awaitable[None]]
 
 
 class JobActionButton(discord.ui.DynamicItem[discord.ui.Button], template=re.compile(CUSTOM_ID_RE.pattern)):
@@ -66,24 +68,21 @@ def build_view(item: JobDigestItem, status: JobStatus) -> discord.ui.View:
     return view
 
 
-async def placeholder_autofill(bot: AtlasBot, interaction: discord.Interaction, job: Job) -> None:
-    await interaction.followup.send(
-        "⚙️ Marked **PREPPING**. Playwright autofill lands in Phase 3; for now, open the listing, "
-        "apply yourself, then press **Mark Submitted**.",
-        ephemeral=True,
-    )
-
-
 class AtlasBot(discord.Client):
-    def __init__(self, settings: Settings, autofill_handler: AutofillHandler = placeholder_autofill):
+    def __init__(self, settings: Settings):
         intents = discord.Intents.none()
         intents.guilds = True  # needed for guild.owner_id (default authorization)
         super().__init__(intents=intents)
         self.settings = settings
-        self.autofill_handler = autofill_handler
+        self.autofill = AutofillRunner(settings)
+        self._recovered = False
 
     async def setup_hook(self) -> None:
         self.add_dynamic_items(JobActionButton)
+
+    async def close(self) -> None:
+        await self.autofill.close()
+        await super().close()
 
     async def on_ready(self) -> None:
         log.info("Logged in as %s (id %s)", self.user, self.user and self.user.id)
@@ -95,6 +94,16 @@ class AtlasBot(discord.Client):
             log.info("Watching #%s", getattr(channel, "name", channel))
         if not self.settings.discord_allowed_user_ids:
             log.warning("DISCORD_ALLOWED_USER_IDS is empty: only the server owner can press job buttons")
+        if not self._recovered:  # on_ready also fires on reconnects, when an autofill may be running
+            self._recovered = True
+            await self._recover_stuck_jobs()
+
+    async def _recover_stuck_jobs(self) -> None:
+        for job in await asyncio.to_thread(db.get_stuck_prepping):
+            log.info("Resetting %s @ %s, interrupted by a restart", job.title, job.company)
+            job = await asyncio.to_thread(transition, self.settings, job.id, JobStatus.SENT,
+                                          autofill_error="interrupted by a bot restart")
+            await self.render_card(job)
 
     def is_authorized(self, interaction: discord.Interaction) -> bool:
         allowed = self.settings.discord_allowed_user_ids
@@ -109,6 +118,80 @@ class AtlasBot(discord.Client):
         await interaction.edit_original_response(
             embed=discord.Embed.from_dict(build_embed(item, status)), view=build_view(item, status)
         )
+
+    async def render_card(self, job: Job) -> None:
+        """Re-draw a job's card without an interaction (those expire after 15 minutes)."""
+        channel = self.get_channel(self.settings.discord_channel_id or 0)
+        if not isinstance(channel, discord.TextChannel) or not job.discord_message_id:
+            return
+        item, status = JobDigestItem.from_job(job), JobStatus(job.status)
+        try:
+            await channel.get_partial_message(job.discord_message_id).edit(
+                embed=discord.Embed.from_dict(build_embed(item, status)), view=build_view(item, status)
+            )
+        except discord.HTTPException:
+            log.exception("Couldn't update the card for job %s", job.id)
+
+    async def run_autofill(self, interaction: discord.Interaction, job: Job) -> None:
+        """Fill the application, stop before submit, and report back. Never leaves a job in PREPPING."""
+        await interaction.followup.send(
+            "⚙️ Filling in the application. I'll stop before submit and send you a screenshot.", ephemeral=True
+        )
+        job_view = {
+            "id": job.id, "source": job.source, "company_key": job.company_key, "external_id": job.external_id,
+            "apply_url": job.apply_url, "company": job.company, "title": job.title, "description": job.description,
+        }
+        error: str | None = None
+        result: AutofillResult | None = None
+        try:
+            result = await self.autofill.run(job_view)
+        except (UnsupportedSource, FormUnavailable) as exc:
+            error = str(exc)
+        except TimeoutError:
+            error = "The form took too long to fill."
+        except Exception as exc:
+            log.exception("Autofill failed for %s", job.id)
+            error = f"Autofill hit an error ({type(exc).__name__}); details are in the bot logs."
+
+        try:
+            if result is None:
+                updated = await asyncio.to_thread(transition, self.settings, job.id, JobStatus.SENT, autofill_error=error)
+            else:
+                updated = await asyncio.to_thread(
+                    transition, self.settings, job.id, JobStatus.AWAITING_SUBMIT,
+                    autofill_screenshot_path=str(result.screenshot_path), autofill_error=None,
+                )
+        except InvalidTransition as exc:
+            log.info("Job %s became %s during autofill; dropping the result", job.id, exc.current)
+            await self.autofill.close_window(str(job.id))
+            return
+        await self.render_card(updated)
+
+        if result is None:
+            await self._send_private(interaction, content=f"⚠️ **{job.title} @ {job.company}**: {error}\n"
+                                                          f"You can still apply yourself: {job.apply_url or job.url}")
+            return
+        files = [discord.File(result.screenshot_path, filename="application.jpg")]
+        if drafts := build_drafts_text(result.report.drafts):
+            files.append(discord.File(io.BytesIO(drafts.encode("utf-8")), filename="drafted_answers.txt"))
+        embed = build_autofill_embed(
+            job.title, job.company, result.form_url, result.report, window_open=result.window_open
+        )
+        await self._send_private(interaction, embed=discord.Embed.from_dict(embed), files=files)
+
+    async def _send_private(self, interaction: discord.Interaction, **message: Any) -> None:
+        """Screenshots show your phone number and email, so never post them where the whole server can look."""
+        channel = self.get_channel(self.settings.discord_channel_id or 0)
+        if isinstance(channel, discord.TextChannel) and not channel.permissions_for(channel.guild.default_role).view_channel:
+            await channel.send(**message)
+            return
+        try:
+            await interaction.user.send(**message)
+        except discord.Forbidden:  # DMs closed
+            log.warning("Can't DM %s; sending an ephemeral reply instead", interaction.user)
+            for file in message.get("files", []):
+                file.reset()
+            await interaction.followup.send(ephemeral=True, **message)
 
     async def handle_action(self, interaction: discord.Interaction, action: str, job_id: str) -> None:
         if not self.is_authorized(interaction):
@@ -138,14 +221,9 @@ class AtlasBot(discord.Client):
         await self.render(interaction, job)
         log.info("%s pressed %s on %s @ %s", interaction.user, action, job.title, job.company)
         if action == "prep":
-            try:
-                await self.autofill_handler(self, interaction, job)
-            except Exception:
-                log.exception("Autofill handler failed for %s", job_id)
-                await asyncio.to_thread(transition, self.settings, job_id, JobStatus.SENT,
-                                        autofill_error="autofill handler crashed")
-                await interaction.followup.send("Autofill failed; the job is back to awaiting your decision.",
-                                                ephemeral=True)
+            await self.run_autofill(interaction, job)
+        else:
+            await self.autofill.close_window(job_id)  # skipped or submitted: done with the form
 
 
 def main() -> int:
@@ -157,7 +235,11 @@ def main() -> int:
         log.error("Configuration error: %s", exc)
         return 1
     db.init_db(settings.database_url)  # type: ignore[arg-type]
-    bot = AtlasBot(settings)
+    try:
+        bot = AtlasBot(settings)
+    except ConfigError as exc:
+        log.error("Configuration error: %s", exc)
+        return 1
     bot.run(settings.discord_bot_token, log_handler=None)  # type: ignore[arg-type]
     return 0
 

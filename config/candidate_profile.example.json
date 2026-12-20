@@ -12,6 +12,7 @@
   "location": {
     "city": "Charlotte",
     "state": "NC",
+    "state_name": "North Carolina",
     "country": "United States",
     "display": "Charlotte, NC"
   },
@@ -57,5 +58,10 @@
     "Security Clearance Required",
     "Relocation Only Outside NC"
   ],
-  "resume_path": "data/resumes/resume.pdf"
+  "resume_path": "data/resumes/resume.pdf",
+  "application_answers": {
+    "authorized_to_work_us": null,
+    "requires_sponsorship": null,
+    "over_18": null
+  }
 }
