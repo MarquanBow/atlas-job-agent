@@ -2,8 +2,11 @@
 
 Pipeline per job:
   1. Cheap deterministic prefilters (title / location / hard dealbreaker keywords).
-  2. LLM call constrained to the `FitResult` schema.
-  3. Caller applies threshold + dealbreaker rule (see `db.record_score`).
+  2. LLM call constrained to the `LLMAssessment` schema: a holistic score plus a
+     per-skill breakdown of what the listing asks for.
+  3. `combine_scores` blends the holistic score with skill coverage (share of
+     required skills the candidate has) into the final `FitResult.score`.
+  4. Caller applies threshold + dealbreaker rule (see `db.record_score`).
 """
 
 from __future__ import annotations
@@ -25,13 +28,30 @@ log = logging.getLogger(__name__)
 MAX_DESCRIPTION_CHARS = 12_000
 
 
-class FitResult(BaseModel):
-    score: int = Field(description="Overall fit 0-100 per the rubric.")
+def _clamp_score(v: Any) -> int:
+    return max(0, min(100, int(round(float(v)))))
+
+
+class SkillRequirement(BaseModel):
+    skill: str = Field(
+        description="One skill/language/tool the listing asks for. Merge either-or options into one entry, e.g. 'Go / Rust / Ruby'."
+    )
+    required: bool = Field(description="True if required/must-have; false if preferred/nice-to-have/bonus.")
+    candidate_has: bool = Field(
+        description="True only if the candidate's core skills include it or a direct equivalent (for either-or entries: any one option)."
+    )
+
+
+class LLMAssessment(BaseModel):
+    """Exactly what the LLM returns (used as the structured-output schema)."""
+
+    score: int = Field(description="Holistic fit 0-100 per the rubric.")
     dealbreakers_triggered: list[str] = Field(
         description="Exact names from the candidate's dealbreaker list that the posting EXPLICITLY triggers. Empty if none."
     )
-    matched_skills: list[str] = Field(description="Candidate core skills the posting asks for.")
-    missing_skills: list[str] = Field(description="Important required skills the candidate lacks.")
+    skill_requirements: list[SkillRequirement] = Field(
+        description="Every distinct technical skill, language, framework or tool the listing asks for (max 15)."
+    )
     seniority_fit: Literal["under", "match", "over"] = Field(
         description="'under' if the role needs much more experience, 'over' if it's far too junior."
     )
@@ -43,7 +63,76 @@ class FitResult(BaseModel):
     @field_validator("score", mode="before")
     @classmethod
     def _clamp(cls, v: Any) -> int:
-        return max(0, min(100, int(round(float(v)))))
+        return _clamp_score(v)
+
+
+class FitResult(BaseModel):
+    """Final result: the LLM assessment plus the blended score computed in code."""
+
+    score: int  # final blended score; this is what the threshold applies to
+    llm_score: int  # the LLM's holistic score
+    skill_coverage: float | None  # weighted share of listed skills the candidate has (0-1); None if too few listed
+    skills_matched_count: int  # required skills the candidate has
+    skills_required_count: int  # required skills listed
+    dealbreakers_triggered: list[str]
+    matched_skills: list[str]
+    missing_skills: list[str]
+    skill_requirements: list[SkillRequirement]
+    seniority_fit: Literal["under", "match", "over"]
+    work_arrangement_ok: bool
+    summary: str
+
+    @field_validator("score", "llm_score", mode="before")
+    @classmethod
+    def _clamp(cls, v: Any) -> int:
+        return _clamp_score(v)
+
+
+PREFERRED_SKILL_WEIGHT = 0.5  # a nice-to-have counts half as much as a requirement
+MIN_SKILLS_FOR_COVERAGE = 3  # below this, one skill swings coverage 0<->100%; trust the LLM alone
+
+
+def combine_scores(assessment: LLMAssessment, coverage_weight: float) -> FitResult:
+    """Blend the LLM's holistic score with skill coverage.
+
+    coverage = weighted share of listed skills the candidate has, where required skills
+    count 1 and nice-to-haves count PREFERRED_SKILL_WEIGHT. final = (1-w)*llm + w*coverage*100.
+    Listings naming fewer than MIN_SKILLS_FOR_COVERAGE skills use the LLM score alone.
+    Coverage can lower a score but can't lift a job past a location or seniority
+    problem: in those cases the final score never exceeds the LLM's own score.
+    """
+    reqs = assessment.skill_requirements
+    required = [r for r in reqs if r.required]
+    matched_count = sum(r.candidate_has for r in required)
+
+    coverage: float | None = None
+    if len(reqs) >= MIN_SKILLS_FOR_COVERAGE:
+        weights = [1.0 if r.required else PREFERRED_SKILL_WEIGHT for r in reqs]
+        coverage = sum(w for w, r in zip(weights, reqs) if r.candidate_has) / sum(weights)
+
+    if coverage is None:
+        final = float(assessment.score)
+    else:
+        final = (1 - coverage_weight) * assessment.score + coverage_weight * coverage * 100
+    if not assessment.work_arrangement_ok or assessment.seniority_fit == "under":
+        final = min(final, assessment.score)
+
+    # Required gaps first, then nice-to-haves.
+    missing = [r.skill for r in sorted(reqs, key=lambda r: not r.required) if not r.candidate_has]
+    return FitResult(
+        score=final,
+        llm_score=assessment.score,
+        skill_coverage=round(coverage, 3) if coverage is not None else None,
+        skills_matched_count=matched_count,
+        skills_required_count=len(required),
+        dealbreakers_triggered=assessment.dealbreakers_triggered,
+        matched_skills=[r.skill for r in reqs if r.candidate_has],
+        missing_skills=missing,
+        skill_requirements=reqs,
+        seniority_fit=assessment.seniority_fit,
+        work_arrangement_ok=assessment.work_arrangement_ok,
+        summary=assessment.summary,
+    )
 
 
 SYSTEM_PROMPT = """\
@@ -66,6 +155,12 @@ Rules:
   "Unpaid" => volunteer/unpaid/equity-only roles.
   "Relocation Only Outside NC" => on-site/hybrid that requires relocating to a location outside NC with no remote option.
   Do NOT flag a dealbreaker on mere absence of information.
+- Skill requirements: list every distinct technical skill the listing asks for (languages, frameworks,
+  databases, cloud/tools), up to 15. Merge either-or options ("Go, Rust, or Ruby") into ONE entry.
+  Mark required=true for must-haves and required=false for "preferred", "nice to have", "bonus", "plus".
+  candidate_has=true only if the candidate's core skills include it or a direct equivalent
+  (e.g. PostgreSQL satisfies "SQL" or "relational databases"; React satisfies "modern JavaScript frameworks").
+  Do not count soft skills or domain knowledge as skills.
 - If the description is a short snippet (aggregator source), judge from what is available and say so in the summary.
 """
 
@@ -174,15 +269,23 @@ class LLMMatcher:
         if self._client is None:
             if self.settings.llm_provider == "gemini":
                 from google import genai
+                from google.genai import types
 
-                self._client = genai.Client(api_key=self.settings.gemini_api_key)
+                self._client = genai.Client(
+                    api_key=self.settings.gemini_api_key,
+                    http_options=types.HttpOptions(timeout=int(self.settings.llm_timeout_seconds * 1000)),
+                )
             else:
                 from openai import OpenAI
 
-                self._client = OpenAI(api_key=self.settings.openai_api_key, max_retries=0)
+                self._client = OpenAI(
+                    api_key=self.settings.openai_api_key,
+                    max_retries=0,
+                    timeout=self.settings.llm_timeout_seconds,
+                )
         return self._client
 
-    def _call_gemini(self, prompt: str) -> FitResult:
+    def _call_gemini(self, prompt: str) -> LLMAssessment:
         from google.genai import types
 
         resp = self._get_client().models.generate_content(
@@ -191,24 +294,24 @@ class LLMMatcher:
             config=types.GenerateContentConfig(
                 system_instruction=SYSTEM_PROMPT,
                 response_mime_type="application/json",
-                response_schema=FitResult,
+                response_schema=LLMAssessment,
                 temperature=0.2,
             ),
         )
-        if isinstance(resp.parsed, FitResult):
+        if isinstance(resp.parsed, LLMAssessment):
             return resp.parsed
         if not resp.text:
             raise ValueError(f"Empty Gemini response (finish reason: {resp.candidates and resp.candidates[0].finish_reason})")
-        return FitResult.model_validate_json(resp.text)
+        return LLMAssessment.model_validate_json(resp.text)
 
-    def _call_openai(self, prompt: str) -> FitResult:
+    def _call_openai(self, prompt: str) -> LLMAssessment:
         completion = self._get_client().chat.completions.parse(
             model=self.settings.openai_model,
             messages=[
                 {"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": prompt},
             ],
-            response_format=FitResult,
+            response_format=LLMAssessment,
             temperature=0.2,
         )
         message = completion.choices[0].message
@@ -217,7 +320,10 @@ class LLMMatcher:
         return message.parsed
 
     def score(self, job: dict[str, Any]) -> FitResult:
-        """Score one job (dict with company/title/location/description...). Retries transient errors."""
+        """Score one job (dict with company/title/location/description...). Retries transient errors.
+
+        Returns the LLM assessment blended with skill coverage (see `combine_scores`).
+        """
         prompt = _build_user_prompt(self.profile, job)
         call = self._call_gemini if self.settings.llm_provider == "gemini" else self._call_openai
 
@@ -227,8 +333,8 @@ class LLMMatcher:
             wait=wait_exponential_jitter(initial=2, max=60),
             before_sleep=before_sleep_log(log, logging.WARNING),
         )
-        def _attempt() -> FitResult:
+        def _attempt() -> LLMAssessment:
             self._throttle()
             return call(prompt)
 
-        return _attempt()
+        return combine_scores(_attempt(), self.settings.skill_coverage_weight)

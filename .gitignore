@@ -5,6 +5,9 @@
 *service-account*.json
 *credentials*.json
 
+# Personal data (commit the .example.json instead)
+config/candidate_profile.json
+
 # Python
 __pycache__/
 *.py[cod]

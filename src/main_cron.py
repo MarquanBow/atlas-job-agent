@@ -134,11 +134,14 @@ def run(args: argparse.Namespace) -> int:
         consecutive_failures = 0
         stats["scored"] += 1
         updated = db.record_score(job.id, result, settings.fit_score_threshold)
+        coverage = f"{result.skill_coverage:.0%}" if result.skill_coverage is not None else "n/a"
+        breakdown = (f"(llm {result.llm_score}, req {result.skills_matched_count}/{result.skills_required_count},"
+                     f" cov {coverage})")
         if updated and updated.status == JobStatus.NEW:
             stats["matched"] += 1
-            log.info("MATCH %3d  %s @ %s", result.score, job.title, job.company)
+            log.info("MATCH %3d %-26s %s @ %s", result.score, breakdown, job.title, job.company)
         else:
-            log.info("skip  %3d  %s @ %s%s", result.score, job.title, job.company,
+            log.info("skip  %3d %-26s %s @ %s%s", result.score, breakdown, job.title, job.company,
                      f" [{', '.join(result.dealbreakers_triggered)}]" if result.dealbreakers_triggered else "")
 
     log.info("Scoring: %s", stats)

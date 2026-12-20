@@ -29,9 +29,11 @@ py -3.12 -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements.txt
 copy .env.example .env      # then fill in at least GEMINI_API_KEY (or OPENAI_API_KEY + LLM_PROVIDER=openai)
+copy config\candidate_profile.example.json config\candidate_profile.json
 ```
 
-Edit `config/candidate_profile.json` (replace the placeholder contact info) and
+Fill in your real details in `config/candidate_profile.json`. It's gitignored so your contact
+info never lands in git; only the `.example.json` is committed. Also edit
 `config/target_companies.json` (board tokens are the slug in `boards.greenhouse.io/<token>`
 or `jobs.lever.co/<token>`).
 
@@ -102,5 +104,7 @@ Exit codes: `0` ok (individual board failures are logged, not fatal), `1` config
 
 1. Create a project and add the **Postgres** plugin (it injects `DATABASE_URL`).
 2. Create a service from this repo (it builds from the `Dockerfile`) and set the variables from `.env.example`.
+   Your profile isn't in git, so set `CANDIDATE_PROFILE_JSON` to its contents as one line:
+   `python -c "import json;print(json.dumps(json.load(open('config/candidate_profile.json'))))"`
 3. **Cron service:** start command `python -m src.main_cron`, cron schedule e.g. `0 12 * * *` (12:00 UTC daily).
 4. **Bot service (Phase 2):** a second service on the same image with start command `python -m src.notifier.discord_bot`, always on.

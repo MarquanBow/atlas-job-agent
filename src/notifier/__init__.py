@@ -34,6 +34,20 @@ class JobDigestItem:
     summary: str | None = None
     matched_skills: list[str] = field(default_factory=list)
     missing_skills: list[str] = field(default_factory=list)
+    llm_score: int | None = None
+    skills_matched_count: int | None = None
+    skills_required_count: int | None = None
+    skill_coverage: float | None = None
+
+    @property
+    def skill_match(self) -> str | None:
+        """e.g. '4/5 required skills · 75% overall', or None if no skills were extracted."""
+        parts = []
+        if self.skills_required_count:
+            parts.append(f"{self.skills_matched_count}/{self.skills_required_count} required skills")
+        if self.skill_coverage is not None:
+            parts.append(f"{self.skill_coverage:.0%} overall")
+        return " · ".join(parts) or None
 
     @classmethod
     def from_job(cls, job) -> JobDigestItem:  # job: src.db.Job (untyped to keep this layer decoupled)
@@ -51,6 +65,10 @@ class JobDigestItem:
             summary=job.fit_summary,
             matched_skills=list(details.get("matched_skills") or []),
             missing_skills=list(details.get("missing_skills") or []),
+            llm_score=details.get("llm_score"),
+            skills_matched_count=details.get("skills_matched_count"),
+            skills_required_count=details.get("skills_required_count"),
+            skill_coverage=details.get("skill_coverage"),
         )
 
 
@@ -83,6 +101,8 @@ class ConsoleNotifier(Notifier):
             if where:
                 print(f"     {where}")
             print(f"     posted {it.posted_at:%Y-%m-%d %H:%M} UTC via {it.source}")
+            if it.skill_match:
+                print(f"     {it.skill_match} · LLM fit {it.llm_score}")
             if it.summary:
                 print(f"     {it.summary}")
             if it.matched_skills:

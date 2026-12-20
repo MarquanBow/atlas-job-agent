@@ -40,6 +40,7 @@ HEADERS = [
     "Location",
     "Workplace",
     "Fit Score",
+    "Skill Match",
     "Status",
     "Source",
     "Posted (UTC)",
@@ -89,6 +90,16 @@ def _ts(dt: datetime | None = None) -> str:
     return (dt or datetime.now(UTC)).astimezone(UTC).strftime("%Y-%m-%d %H:%M")
 
 
+def _skill_match(details: dict[str, Any]) -> str:
+    """e.g. '4/5 required · 75% overall' from the stored FitResult; blank if nothing was extracted."""
+    parts = []
+    if total := details.get("skills_required_count"):
+        parts.append(f"{details.get('skills_matched_count', 0)}/{total} required")
+    if (coverage := details.get("skill_coverage")) is not None:
+        parts.append(f"{coverage:.0%} overall")
+    return " · ".join(parts)
+
+
 def job_to_row(job: Job) -> list[Any]:
     details = job.fit_details or {}
     return [
@@ -99,6 +110,7 @@ def job_to_row(job: Job) -> list[Any]:
         job.location or "",
         job.workplace_type or "",
         job.fit_score if job.fit_score is not None else "",
+        _skill_match(details),
         str(job.status),
         job.source,
         _ts(job.posted_at),

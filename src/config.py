@@ -102,9 +102,11 @@ class Settings:
     openai_api_key: str | None
     openai_model: str
     llm_request_interval_seconds: float
+    llm_timeout_seconds: float
     max_jobs_to_score: int
 
     fit_score_threshold: int
+    skill_coverage_weight: float
     lookback_hours: int
 
     adzuna_app_id: str | None
@@ -123,6 +125,7 @@ class Settings:
     screenshot_dir: Path
 
     candidate_profile_path: Path
+    candidate_profile_json: str | None
     target_companies_path: Path
     http_timeout_seconds: float
     http_max_retries: int
@@ -145,17 +148,22 @@ class Settings:
         threshold = _int("FIT_SCORE_THRESHOLD", 70)
         if not 0 <= threshold <= 100:
             raise ConfigError("FIT_SCORE_THRESHOLD must be between 0 and 100")
+        coverage_weight = _float("SKILL_COVERAGE_WEIGHT", 0.4)
+        if not 0 <= coverage_weight <= 1:
+            raise ConfigError("SKILL_COVERAGE_WEIGHT must be between 0 and 1")
 
         return cls(
             database_url=normalize_database_url(db_url) if db_url else None,
             llm_provider=provider,
             gemini_api_key=_str("GEMINI_API_KEY"),
-            gemini_model=_str("GEMINI_MODEL", "gemini-2.5-flash"),  # type: ignore[arg-type]
+            gemini_model=_str("GEMINI_MODEL", "gemini-3.5-flash-lite"),  # type: ignore[arg-type]
             openai_api_key=_str("OPENAI_API_KEY"),
             openai_model=_str("OPENAI_MODEL", "gpt-4o-mini"),  # type: ignore[arg-type]
             llm_request_interval_seconds=_float("LLM_REQUEST_INTERVAL_SECONDS", 1.0),
+            llm_timeout_seconds=_float("LLM_TIMEOUT_SECONDS", 60.0),
             max_jobs_to_score=_int("MAX_JOBS_TO_SCORE", 150),
             fit_score_threshold=threshold,
+            skill_coverage_weight=coverage_weight,
             lookback_hours=_int("LOOKBACK_HOURS", 24),
             adzuna_app_id=_str("ADZUNA_APP_ID"),
             adzuna_app_key=_str("ADZUNA_APP_KEY"),
@@ -169,6 +177,7 @@ class Settings:
             resume_path=_path("RESUME_PATH", "data/resumes/resume.pdf"),
             screenshot_dir=_path("SCREENSHOT_DIR", "data/screenshots"),
             candidate_profile_path=_path("CANDIDATE_PROFILE_PATH", "config/candidate_profile.json"),
+            candidate_profile_json=_str("CANDIDATE_PROFILE_JSON"),
             target_companies_path=_path("TARGET_COMPANIES_PATH", "config/target_companies.json"),
             http_timeout_seconds=_float("HTTP_TIMEOUT_SECONDS", 20.0),
             http_max_retries=_int("HTTP_MAX_RETRIES", 3),
@@ -227,7 +236,21 @@ def _load_json(path: Path, label: str) -> dict[str, Any]:
 
 
 def load_candidate_profile(settings: Settings) -> dict[str, Any]:
-    profile = _load_json(settings.candidate_profile_path, "Candidate profile")
+    """Load the profile from CANDIDATE_PROFILE_JSON (deploys) or the gitignored local file."""
+    if settings.candidate_profile_json:
+        try:
+            profile = json.loads(settings.candidate_profile_json)
+        except json.JSONDecodeError as exc:
+            raise ConfigError(f"CANDIDATE_PROFILE_JSON is not valid JSON: {exc}") from exc
+    elif settings.candidate_profile_path.exists():
+        profile = _load_json(settings.candidate_profile_path, "Candidate profile")
+    else:
+        example = settings.candidate_profile_path.with_name("candidate_profile.example.json")
+        raise ConfigError(
+            f"Candidate profile not found at {settings.candidate_profile_path}. "
+            f"Copy {example.name} to {settings.candidate_profile_path.name} and fill it in, "
+            "or set CANDIDATE_PROFILE_JSON."
+        )
     for key in ("name", "core_skills", "target_roles", "dealbreakers"):
         if key not in profile:
             raise ConfigError(f"Candidate profile is missing required key {key!r}")
@@ -251,5 +274,5 @@ def configure_logging(level: str = "INFO") -> None:
         force=True,
     )
     # Third-party clients are chatty at INFO.
-    for noisy in ("httpx", "httpcore", "google_genai", "urllib3", "openai", "discord.gateway"):
+    for noisy in ("httpx", "httpx2", "httpcore", "google_genai", "urllib3", "openai", "discord.gateway"):
         logging.getLogger(noisy).setLevel(logging.WARNING)

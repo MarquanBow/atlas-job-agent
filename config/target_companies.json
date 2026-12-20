@@ -51,7 +51,8 @@
     "title_exclude_any": [
       "principal", "staff", "director", "vice president", "vp", "head of",
       "manager", "intern", "internship", "sales engineer", "solutions engineer",
-      "support engineer", "hardware", "mechanical", "electrical", "firmware"
+      "support engineer", "hardware", "mechanical", "electrical", "firmware",
+      "machine learning", "ml", "data scientist", "scientist", "research", "business engineer"
     ],
     "_location_comment": "Location gate: an allow term keeps the job; otherwise a block term drops it; otherwise only 'remote' keeps it.",
     "location_allow_any": [
