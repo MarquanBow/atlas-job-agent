@@ -46,6 +46,7 @@ def collect_postings(
     companies_cfg: dict[str, Any],
     *,
     lookback_hours: int | None = None,
+    cutoff: datetime | None = None,
     only: Iterable[str] | None = None,
     include_adzuna: bool = True,
 ) -> IngestionReport:
@@ -53,8 +54,9 @@ def collect_postings(
 
     A failing board is logged and recorded in `report.errors`; it never aborts the scan.
     """
-    hours = lookback_hours or settings.lookback_hours
-    cutoff = datetime.now(UTC) - timedelta(hours=hours)
+    if cutoff is None:
+        cutoff = datetime.now(UTC) - timedelta(hours=lookback_hours or settings.lookback_hours)
+    hours = round((datetime.now(UTC) - cutoff).total_seconds() / 3600, 1)
     report = IngestionReport(cutoff=cutoff)
     only_set = {o.strip().lower() for o in only} if only else None
     retries = settings.http_max_retries
@@ -97,7 +99,7 @@ def collect_postings(
         log.warning("No boards configured/enabled — nothing to ingest")
         return report
 
-    log.info("Ingesting %d sources (cutoff %s UTC, %dh lookback)", len(tasks), cutoff.isoformat(timespec="seconds"), hours)
+    log.info("Ingesting %d sources (cutoff %s UTC, %sh lookback)", len(tasks), cutoff.isoformat(timespec="seconds"), hours)
     with build_client(settings.http_timeout_seconds) as client, ThreadPoolExecutor(
         max_workers=max(1, settings.ingest_max_workers)
     ) as pool:
@@ -118,7 +120,7 @@ def collect_postings(
             report.fetched_total += len(postings)
             report.boards_ok += 1
             report.postings.extend(fresh)
-            log.info("%s: %d fetched, %d within %dh", label, len(postings), len(fresh), hours)
+            log.info("%s: %d fetched, %d within %sh", label, len(postings), len(fresh), hours)
 
     log.info(
         "Ingestion done: %d/%d sources OK, %d fetched, %d fresh",

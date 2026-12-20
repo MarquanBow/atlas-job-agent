@@ -18,6 +18,8 @@ RUN mkdir -p data/screenshots data/resumes && chown -R pwuser:pwuser /app
 
 USER pwuser
 
-# Default service = daily scan. The Discord bot service (Phase 2) overrides
-# the start command with: python -m src.notifier.discord_bot
-CMD ["python", "-m", "src.main_cron"]
+# Default service = daily scan, triggered by Railway cron "0 16,17 * * *" (UTC);
+# --scheduled runs only the trigger that is DAILY_RUN_HOUR (noon) in TIMEZONE.
+# The always-on Discord bot service overrides this with:
+#   python -m src.notifier.discord_bot
+CMD ["python", "-m", "src.main_cron", "--scheduled"]

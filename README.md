@@ -2,16 +2,17 @@
 
 A daily AI job-hunting agent: pulls jobs posted in the last 24h from Greenhouse, Lever
 and Adzuna, scores them against your profile with an LLM, tracks matches in Google Sheets,
-and (Phase 2/3) lets you triage them from Discord and pre-fill applications with Playwright.
+and posts a Discord digest every day at noon (Eastern) where you triage each job with buttons.
+Phase 3 will pre-fill applications with Playwright.
 **It never clicks Submit.**
 
 ```
-ingest (Greenhouse / Lever / Adzuna, 24h UTC cutoff)
+ingest (Greenhouse / Lever / Adzuna, jobs posted since noon yesterday)
    -> dedup (Postgres unique key + 30-day content fingerprint)
    -> prefilter (title / location / hard dealbreaker keywords — free)
    -> LLM score 0-100 (structured JSON) -> keep >= FIT_SCORE_THRESHOLD, no dealbreakers
    -> Google Sheet (status: NEW)
-   -> notifier digest (Phase 2: Discord buttons -> PREPPING / SKIPPED / SUBMITTED)
+   -> Discord digest at noon (buttons -> PREPPING / SKIPPED / SUBMITTED, synced to DB + Sheet)
 ```
 
 ## Status
@@ -19,8 +20,8 @@ ingest (Greenhouse / Lever / Adzuna, 24h UTC cutoff)
 | Phase | Scope | State |
 |---|---|---|
 | 1 | config, DB, ingestion, LLM scorer, Sheets, `main_cron.py` | ✅ done |
-| 2 | Discord bot with persistent buttons | ⏳ next |
-| 3 | Playwright autofill + hard safety stop | ⏳ |
+| 2 | Discord bot with persistent buttons, noon schedule | ✅ done |
+| 3 | Playwright autofill + hard safety stop | ⏳ next |
 
 ## Local setup
 
@@ -88,6 +89,8 @@ The `Jobs` tab and header row are created automatically.
 | `--companies a,b` | Only these board tokens (disables Adzuna) |
 | `--lookback-hours H` | Override the 24h window |
 | `--no-adzuna` | Skip Adzuna |
+| `--skip-sheets` | Real run (posts to Discord) without Google Sheets |
+| `--scheduled` | Production mode: exit unless it's `DAILY_RUN_HOUR` in `TIMEZONE`; window = since that hour yesterday |
 | `-v` | Debug logging |
 
 Exit codes: `0` ok (individual board failures are logged, not fatal), `1` config error, `2` all sources failed / crash.
@@ -106,5 +109,23 @@ Exit codes: `0` ok (individual board failures are logged, not fatal), `1` config
 2. Create a service from this repo (it builds from the `Dockerfile`) and set the variables from `.env.example`.
    Your profile isn't in git, so set `CANDIDATE_PROFILE_JSON` to its contents as one line:
    `python -c "import json;print(json.dumps(json.load(open('config/candidate_profile.json'))))"`
-3. **Cron service:** start command `python -m src.main_cron`, cron schedule e.g. `0 12 * * *` (12:00 UTC daily).
-4. **Bot service (Phase 2):** a second service on the same image with start command `python -m src.notifier.discord_bot`, always on.
+3. **Cron service (daily scan):** start command `python -m src.main_cron --scheduled` (the Docker default),
+   cron schedule **`0 16,17 * * *`**. Railway cron is UTC-only and noon Eastern is 17:00 UTC in winter but
+   16:00 UTC in summer, so it fires at both and `--scheduled` skips whichever isn't noon in `TIMEZONE`.
+   The run covers jobs posted since noon the day before, and always posts a digest (even "no matches").
+4. **Bot service:** a second service on the same image with start command `python -m src.notifier.discord_bot`,
+   always on (it handles the buttons). Set `DISCORD_ALLOWED_USER_IDS` to your Discord user ID.
+
+## Discord
+
+- The daily scan posts over the REST API; the always-on bot handles button presses. Button IDs carry the
+  job's database UUID, so buttons keep working across bot restarts and redeploys.
+- Only users in `DISCORD_ALLOWED_USER_IDS` (default: the server owner) can press buttons.
+- Every status change goes through `src/status.py`, which enforces valid transitions and mirrors the
+  status to the Google Sheet.
+- Test locally before Sheets is set up (both processes must share a database):
+  ```powershell
+  $env:DATABASE_URL="sqlite:///data/dev.db"
+  python -m src.notifier.discord_bot            # terminal 1
+  python -m src.main_cron --skip-sheets         # terminal 2
+  ```

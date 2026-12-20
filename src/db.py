@@ -325,8 +325,12 @@ def mark_sheet_synced(job_ids: Iterable[uuid.UUID]) -> None:
             job.sheet_synced = True
 
 
-def get_jobs_by_status(session: Session, status: JobStatus, *, limit: int | None = None) -> list[Job]:
+def get_jobs_by_status(
+    session: Session, status: JobStatus, *, limit: int | None = None, posted_since: datetime | None = None
+) -> list[Job]:
     stmt = select(Job).where(Job.status == status).order_by(Job.fit_score.desc().nulls_last())
+    if posted_since is not None:
+        stmt = stmt.where(Job.posted_at >= posted_since)
     if limit:
         stmt = stmt.limit(limit)
     return list(session.scalars(stmt))

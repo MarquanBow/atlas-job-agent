@@ -50,6 +50,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--no-adzuna", action="store_true", help="Skip Adzuna even if configured.")
     p.add_argument("--skip-sheets", action="store_true",
                    help="Real run without Google Sheets (e.g. to test Discord before Sheets is set up).")
+    p.add_argument("--scheduled", action="store_true",
+                   help="Daily-schedule mode: exit unless it's DAILY_RUN_HOUR in TIMEZONE (DST guard), and "
+                        "scan everything posted since that hour yesterday.")
     p.add_argument("-v", "--verbose", action="store_true", help="DEBUG logging.")
     return p.parse_args(argv)
 
@@ -60,6 +63,23 @@ def run(args: argparse.Namespace) -> int:
     configure_logging("DEBUG" if args.verbose else settings.log_level)
     log.info("A.T.L.A.S. daily scan starting%s", " (DRY RUN)" if args.dry_run else "")
     log.debug("Settings: %s", settings.redacted())
+
+    # ---- window ----------------------------------------------------------
+    if args.scheduled:
+        local_now = datetime.now(settings.tz)
+        if local_now.hour != settings.daily_run_hour:
+            # The UTC cron fires at both possible UTC hours; only the one that is
+            # DAILY_RUN_HOUR locally does the work (handles daylight saving).
+            log.info("Scheduled trigger at %s %s is not %02d:00 locally; skipping",
+                     local_now.strftime("%H:%M"), settings.timezone, settings.daily_run_hour)
+            return 0
+        # Anchored to the run hour, so a late start can't leave a gap between days.
+        anchor = local_now.replace(minute=0, second=0, microsecond=0)
+        cutoff = (anchor - timedelta(hours=args.lookback_hours or settings.lookback_hours)).astimezone(UTC)
+    else:
+        cutoff = datetime.now(UTC) - timedelta(hours=args.lookback_hours or settings.lookback_hours)
+    log.info("Window: jobs posted since %s (%s)",
+             cutoff.astimezone(settings.tz).strftime("%a %b %d %I:%M %p"), settings.timezone)
 
     # ---- validate only what this run needs -------------------------------
     features: list[str] = []
@@ -82,7 +102,7 @@ def run(args: argparse.Namespace) -> int:
     report = collect_postings(
         settings,
         companies,
-        lookback_hours=args.lookback_hours,
+        cutoff=cutoff,
         only=only,
         include_adzuna=not args.no_adzuna,
     )
@@ -167,11 +187,12 @@ def run(args: argparse.Namespace) -> int:
             log.exception("Google Sheets sync failed; will retry next run")
 
     # ---- 5. notify -------------------------------------------------------
+    # Only this window's matches: older NEW leftovers are never sent late.
     with db.session_scope() as s:
-        to_notify = db.get_jobs_by_status(s, JobStatus.NEW)
+        to_notify = db.get_jobs_by_status(s, JobStatus.NEW, posted_since=cutoff)
     notifier = get_notifier(settings, dry_run=args.dry_run)
     try:
-        delivered = notifier.send_digest([JobDigestItem.from_job(j) for j in to_notify])
+        delivered = notifier.send_digest([JobDigestItem.from_job(j) for j in to_notify], since=cutoff)
     except Exception:
         log.exception("Notifier failed; matches remain NEW and will be re-sent next run")
         delivered = {}

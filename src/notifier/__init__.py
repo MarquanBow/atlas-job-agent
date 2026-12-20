@@ -77,11 +77,13 @@ class Notifier(ABC):
     is_live: bool = True
 
     @abstractmethod
-    def send_digest(self, items: Sequence[JobDigestItem]) -> dict[uuid.UUID, int | None]:
-        """Deliver the daily digest.
+    def send_digest(
+        self, items: Sequence[JobDigestItem], *, since: datetime | None = None
+    ) -> dict[uuid.UUID, int | None]:
+        """Deliver the daily digest (also when `items` is empty, so a quiet day is visible).
 
-        Returns {job_id: message_id or None} for every item successfully delivered;
-        the caller marks exactly those jobs as SENT.
+        `since` is the start of the scan window. Returns {job_id: message_id or None}
+        for every item successfully delivered; the caller marks exactly those as SENT.
         """
 
 
@@ -90,7 +92,9 @@ class ConsoleNotifier(Notifier):
 
     is_live = False
 
-    def send_digest(self, items: Sequence[JobDigestItem]) -> dict[uuid.UUID, int | None]:
+    def send_digest(
+        self, items: Sequence[JobDigestItem], *, since: datetime | None = None
+    ) -> dict[uuid.UUID, int | None]:
         if not items:
             print("\n(no matches today)\n")
             return {}

@@ -134,10 +134,13 @@ def build_components(item: JobDigestItem, status: JobStatus) -> list[dict[str, A
     return [{"type": ACTION_ROW, "components": buttons}]
 
 
-def build_digest_header(count: int, total_matches: int) -> dict[str, Any]:
+def build_digest_header(count: int, total_matches: int, since: datetime | None = None) -> dict[str, Any]:
+    window = f"Jobs posted since <t:{int(since.timestamp())}:f>. " if since else ""
+    if total_matches == 0:
+        return {"content": f"## ☀️ A.T.L.A.S. daily digest — no new matches today\n{window}I'll check again tomorrow."}
     more = f" (showing top {count} of {total_matches})" if total_matches > count else ""
     plural = "es" if total_matches != 1 else ""
     return {
         "content": f"## 🎯 A.T.L.A.S. daily digest — {total_matches} new match{plural}{more}\n"
-        "Use the buttons on each card. Nothing is ever submitted without you."
+        f"{window}Use the buttons on each card. Nothing is ever submitted without you."
     }

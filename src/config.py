@@ -14,6 +14,7 @@ import sys
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from dotenv import load_dotenv
 
@@ -108,6 +109,8 @@ class Settings:
     fit_score_threshold: int
     skill_coverage_weight: float
     lookback_hours: int
+    timezone: str
+    daily_run_hour: int
 
     adzuna_app_id: str | None
     adzuna_app_key: str | None
@@ -156,6 +159,14 @@ class Settings:
         threshold = _int("FIT_SCORE_THRESHOLD", 70)
         if not 0 <= threshold <= 100:
             raise ConfigError("FIT_SCORE_THRESHOLD must be between 0 and 100")
+        tz_name = _str("TIMEZONE", "America/New_York") or "America/New_York"
+        try:
+            ZoneInfo(tz_name)
+        except ZoneInfoNotFoundError as exc:
+            raise ConfigError(f"TIMEZONE {tz_name!r} is not a valid IANA zone (e.g. America/New_York)") from exc
+        run_hour = _int("DAILY_RUN_HOUR", 12)
+        if not 0 <= run_hour <= 23:
+            raise ConfigError("DAILY_RUN_HOUR must be 0-23")
         coverage_weight = _float("SKILL_COVERAGE_WEIGHT", 0.4)
         if not 0 <= coverage_weight <= 1:
             raise ConfigError("SKILL_COVERAGE_WEIGHT must be between 0 and 1")
@@ -173,6 +184,8 @@ class Settings:
             fit_score_threshold=threshold,
             skill_coverage_weight=coverage_weight,
             lookback_hours=_int("LOOKBACK_HOURS", 24),
+            timezone=tz_name,
+            daily_run_hour=run_hour,
             adzuna_app_id=_str("ADZUNA_APP_ID"),
             adzuna_app_key=_str("ADZUNA_APP_KEY"),
             adzuna_country=_str("ADZUNA_COUNTRY", "us"),  # type: ignore[arg-type]
@@ -194,6 +207,10 @@ class Settings:
             ingest_max_workers=_int("INGEST_MAX_WORKERS", 8),
             log_level=(_str("LOG_LEVEL", "INFO") or "INFO").upper(),
         )
+
+    @property
+    def tz(self) -> ZoneInfo:
+        return ZoneInfo(self.timezone)
 
     @property
     def adzuna_enabled(self) -> bool:

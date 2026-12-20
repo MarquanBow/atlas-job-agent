@@ -11,6 +11,7 @@ import logging
 import time
 import uuid
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any
 
 import httpx
@@ -57,16 +58,15 @@ class DiscordNotifier(Notifier):
             return resp.json()
         raise RuntimeError("Discord: gave up after repeated rate limits/server errors")
 
-    def send_digest(self, items: Sequence[JobDigestItem]) -> dict[uuid.UUID, int | None]:
-        if not items:
-            log.info("Discord: no new matches; nothing posted")
-            return {}
+    def send_digest(
+        self, items: Sequence[JobDigestItem], *, since: datetime | None = None
+    ) -> dict[uuid.UUID, int | None]:
         ranked = sorted(items, key=lambda i: i.score or 0, reverse=True)
         batch = ranked[: self._max_jobs]
         delivered: dict[uuid.UUID, int | None] = {}
         headers = {"Authorization": f"Bot {self._token}", "User-Agent": "ATLAS-JobAgent (job digest, 0.1)"}
         with httpx.Client(base_url=API_BASE, headers=headers, timeout=self._timeout) as client:
-            self._post(client, build_digest_header(len(batch), len(items)))
+            self._post(client, build_digest_header(len(batch), len(items), since))
             for item in batch:
                 try:
                     # Cards are rendered as SENT: that's the status they'll have once delivered.
